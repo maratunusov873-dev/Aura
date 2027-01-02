@@ -1,6 +1,8 @@
 const express=require('express'),multer=require('multer'),fs=require('fs'),path=require('path'),crypto=require('crypto');
 const {DatabaseSync}=require('node:sqlite');
 const DIR=process.env.DATA_DIR||path.join(__dirname,'data'),UP=path.join(DIR,'uploads');
+const R=process.env.RESET_DATA,MARK=path.join(DIR,'reset');
+if(R&&!(fs.existsSync(MARK)&&fs.readFileSync(MARK,'utf8')===R)){for(const f of ['aura.db','aura.db-wal','aura.db-shm','uploads'])fs.rmSync(path.join(DIR,f),{recursive:true,force:true});fs.mkdirSync(DIR,{recursive:true});fs.writeFileSync(MARK,R)}
 fs.mkdirSync(UP,{recursive:true});
 const db=new DatabaseSync(path.join(DIR,'aura.db'));
 const run=(q,...a)=>db.prepare(q).run(...a),get=(q,...a)=>db.prepare(q).get(...a),all=(q,...a)=>db.prepare(q).all(...a);
@@ -28,7 +30,9 @@ const fail=(s,m)=>s.status(400).json({error:m});
 const str=(v,n)=>String(v||'').trim().slice(0,n);
 const drop=f=>f&&fs.rm(path.join(UP,path.basename(f)),()=>{});
 const hash=(p,salt=crypto.randomBytes(16).toString('hex'))=>salt+':'+crypto.scryptSync(p,salt,64).toString('hex');
-const AP=process.env.ADMIN_PASSWORD;
+const AP=(process.env.ADMIN_PASSWORD||'').trim();
+const NOAP='Пароль владельца не задан. Добавьте ADMIN_PASSWORD в Render → Environment и перезапустите сервис';
+console.log(AP?'Owner account ready':'ADMIN_PASSWORD is not set');
 if(AP){let o=get('SELECT * FROM users WHERE email=?',OWNER);
  if(!o)run('INSERT INTO users(name,username,email,pass,bio,created) VALUES(?,?,?,?,?,?)','Umarat',get("SELECT 1 FROM users WHERE username='umarat'")?'aura_owner':'umarat',OWNER,hash(AP),'Основатель Aura',Date.now());
  else if(hash(AP,o.pass.split(':')[0])!==o.pass){run('UPDATE users SET pass=? WHERE id=?',hash(AP),o.id);run('DELETE FROM sessions WHERE uid=?',o.id)}}
@@ -38,10 +42,11 @@ const UNAME=/^[a-z0-9_.]{3,20}$/;
 app.post('/api/register',(q,s)=>{const b=q.body,name=str(b.name,40),u=str(b.username,20).toLowerCase(),e=str(b.email,100).toLowerCase(),p=String(b.password||'');
  if(!name)return fail(s,'Введите имя');if(!UNAME.test(u))return fail(s,'Юз: 3–20 латинских букв, цифр, _ или .');
  if(!/^\S+@\S+\.\S+$/.test(e))return fail(s,'Проверьте почту');if(p.length<6||p.length>100)return fail(s,'Пароль: от 6 символов');
- if(e===OWNER)return fail(s,'Эта почта принадлежит владельцу');
+ if(e===OWNER)return fail(s,AP?'Это почта владельца: нажмите «Вход»':NOAP);
  if(get('SELECT 1 FROM users WHERE username=? OR email=?',u,e))return fail(s,'Юз или почта уже заняты');
  login(q,s,run('INSERT INTO users(name,username,email,pass,created) VALUES(?,?,?,?,?)',name,u,e,hash(p),Date.now()).lastInsertRowid)});
 app.post('/api/login',(q,s)=>{const u=get('SELECT * FROM users WHERE email=?',str(q.body.email,100).toLowerCase()),p=String(q.body.password||'').slice(0,100);
+ if(!AP&&str(q.body.email,100).toLowerCase()===OWNER)return fail(s,NOAP);
  if(!u||hash(p,u.pass.split(':')[0])!==u.pass)return fail(s,'Неверная почта или пароль');if(u.banned)return fail(s,'Аккаунт заблокирован');login(q,s,u.id)});
 app.post('/api/logout',auth,(q,s)=>{run('DELETE FROM sessions WHERE token=?',token(q));s.clearCookie('sid');s.json({ok:1})});
 const profile=(id,me)=>get(`SELECT id,name,username,bio,avatar,verified,email='umarat552@gmail.com' owner,
